@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.WindowsDesktop">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>MiniMixer</AssemblyName>
+    <RootNamespace>MiniMixerApp</RootNamespace>
+    <Product>Mini Mixer</Product>
+    <Company>Mini Mixer</Company>
+    <Authors>Mini Mixer</Authors>
+    <Description>Mini Mixer desktop audio routing and scene control utility.</Description>
+    <Version>0.1.1</Version>
+    <FileVersion>0.1.1.0</FileVersion>
+    <AssemblyVersion>0.1.1.0</AssemblyVersion>
+    <InformationalVersion>0.1.1</InformationalVersion>
+    <ApplicationIcon>Assets\MiniMixer.ico</ApplicationIcon>
+  </PropertyGroup>
+</Project>
