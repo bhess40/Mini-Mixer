@@ -13,132 +13,152 @@ public class AudioSessionService
     {
         var sessions = new List<AppSessionInfo>();
         IMMDeviceEnumerator? enumerator = null;
-        IMMDevice? device = null;
-        object? managerObj = null;
-        IAudioSessionManager2? manager = null;
-        IAudioSessionEnumerator? sessionEnumerator = null;
+        IMMDeviceCollection? deviceCollection = null;
 
         try
         {
             enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
-            Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eMultimedia, out device));
+            Marshal.ThrowExceptionForHR(enumerator.EnumAudioEndpoints(EDataFlow.eRender, DeviceState.ACTIVE, out deviceCollection));
+            Marshal.ThrowExceptionForHR(deviceCollection.GetCount(out var deviceCount));
 
-            var iid = typeof(IAudioSessionManager2).GUID;
-            Marshal.ThrowExceptionForHR(device.Activate(ref iid, CLSCTX.ALL, IntPtr.Zero, out managerObj));
-            manager = (IAudioSessionManager2)managerObj;
-
-            Marshal.ThrowExceptionForHR(manager.GetSessionEnumerator(out sessionEnumerator));
-            Marshal.ThrowExceptionForHR(sessionEnumerator.GetCount(out var count));
-
-            for (var i = 0; i < count; i++)
+            for (var deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
             {
-                Marshal.ThrowExceptionForHR(sessionEnumerator.GetSession(i, out var sessionControl));
-                if (sessionControl is null)
-                {
-                    continue;
-                }
+                IMMDevice? device = null;
+                object? managerObj = null;
+                IAudioSessionManager2? manager = null;
+                IAudioSessionEnumerator? sessionEnumerator = null;
 
                 try
                 {
-                    var sessionControl2 = (IAudioSessionControl2)sessionControl;
-                    sessionControl2.GetProcessId(out var pid);
+                    Marshal.ThrowExceptionForHR(deviceCollection.Item(deviceIndex, out device));
 
-                    if (pid == 0)
-                    {
-                        continue;
-                    }
+                    var iid = typeof(IAudioSessionManager2).GUID;
+                    Marshal.ThrowExceptionForHR(device.Activate(ref iid, CLSCTX.ALL, IntPtr.Zero, out managerObj));
+                    manager = (IAudioSessionManager2)managerObj;
 
-                    string processName;
-                    string executablePath = string.Empty;
-                    try
+                    Marshal.ThrowExceptionForHR(manager.GetSessionEnumerator(out sessionEnumerator));
+                    Marshal.ThrowExceptionForHR(sessionEnumerator.GetCount(out var count));
+
+                    for (var i = 0; i < count; i++)
                     {
-                        using var process = Process.GetProcessById((int)pid);
-                        processName = process.ProcessName + ".exe";
+                        Marshal.ThrowExceptionForHR(sessionEnumerator.GetSession(i, out var sessionControl));
+                        if (sessionControl is null)
+                        {
+                            continue;
+                        }
+
                         try
                         {
-                            executablePath = process.MainModule?.FileName ?? string.Empty;
+                            var sessionControl2 = (IAudioSessionControl2)sessionControl;
+                            sessionControl2.GetProcessId(out var pid);
+
+                            if (pid == 0)
+                            {
+                                continue;
+                            }
+
+                            string processName;
+                            string executablePath = string.Empty;
+                            try
+                            {
+                                using var process = Process.GetProcessById((int)pid);
+                                processName = process.ProcessName + ".exe";
+                                try
+                                {
+                                    executablePath = process.MainModule?.FileName ?? string.Empty;
+                                }
+                                catch
+                                {
+                                    executablePath = string.Empty;
+                                }
+                            }
+                            catch
+                            {
+                                processName = $"pid-{pid}";
+                            }
+
+                            if (string.Equals(processName, "SystemSoundsService.exe", StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+
+                            var simpleVolume = (ISimpleAudioVolume)sessionControl;
+                            simpleVolume.GetMasterVolume(out var volume);
+                            simpleVolume.GetMute(out var mute);
+
+                            float peakLevel = 0f;
+                            try
+                            {
+                                var meter = (IAudioMeterInformation)sessionControl;
+                                meter.GetPeakValue(out peakLevel);
+                            }
+                            catch
+                            {
+                                peakLevel = 0f;
+                            }
+
+                            sessionControl.GetDisplayName(out var displayName);
+                            displayName = ResolveFriendlyDisplayName(processName, displayName, executablePath);
+
+                            var existing = sessions.FirstOrDefault(x =>
+                                string.Equals(x.ProcessName, processName, StringComparison.OrdinalIgnoreCase));
+
+                            if (existing is null)
+                            {
+                                sessions.Add(new AppSessionInfo
+                                {
+                                    ProcessName = processName,
+                                    DisplayName = displayName,
+                                    ExecutablePath = executablePath,
+                                    ProcessId = (int)pid,
+                                    Volume = volume,
+                                    Muted = mute,
+                                    PeakLevel = peakLevel,
+                                    SimpleAudioVolume = simpleVolume
+                                });
+                            }
+                            else
+                            {
+                                existing.SimpleAudioVolume = simpleVolume;
+                                existing.ProcessId = (int)pid;
+                                existing.Volume = volume;
+                                existing.Muted = mute;
+                                existing.PeakLevel = Math.Max(existing.PeakLevel, peakLevel);
+                                if (string.IsNullOrWhiteSpace(existing.ExecutablePath) && !string.IsNullOrWhiteSpace(executablePath))
+                                {
+                                    existing.ExecutablePath = executablePath;
+                                }
+
+                                if (!string.IsNullOrWhiteSpace(displayName))
+                                {
+                                    existing.DisplayName = displayName;
+                                }
+                            }
                         }
                         catch
                         {
-                            executablePath = string.Empty;
+                            // Skip individual session failures so one bad session
+                            // on a device does not prevent the rest of the devices from loading.
                         }
-                    }
-                    catch
-                    {
-                        processName = $"pid-{pid}";
-                    }
-
-                    if (string.Equals(processName, "SystemSoundsService.exe", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    var simpleVolume = (ISimpleAudioVolume)sessionControl;
-                    simpleVolume.GetMasterVolume(out var volume);
-                    simpleVolume.GetMute(out var mute);
-
-                    float peakLevel = 0f;
-                    try
-                    {
-                        var meter = (IAudioMeterInformation)sessionControl;
-                        meter.GetPeakValue(out peakLevel);
-                    }
-                    catch
-                    {
-                        peakLevel = 0f;
-                    }
-
-                    sessionControl.GetDisplayName(out var displayName);
-                    displayName = ResolveFriendlyDisplayName(processName, displayName, executablePath);
-
-                    var existing = sessions.FirstOrDefault(x =>
-                        string.Equals(x.ProcessName, processName, StringComparison.OrdinalIgnoreCase));
-
-                    if (existing is null)
-                    {
-                        sessions.Add(new AppSessionInfo
+                        finally
                         {
-                            ProcessName = processName,
-                            DisplayName = displayName,
-                            ExecutablePath = executablePath,
-                            ProcessId = (int)pid,
-                            Volume = volume,
-                            Muted = mute,
-                            PeakLevel = peakLevel,
-                            SimpleAudioVolume = simpleVolume
-                        });
-                    }
-                    else
-                    {
-                        existing.SimpleAudioVolume = simpleVolume;
-                        existing.ProcessId = (int)pid;
-                        existing.Volume = volume;
-                        existing.Muted = mute;
-                        existing.PeakLevel = Math.Max(existing.PeakLevel, peakLevel);
-                        if (string.IsNullOrWhiteSpace(existing.ExecutablePath) && !string.IsNullOrWhiteSpace(executablePath))
-                        {
-                            existing.ExecutablePath = executablePath;
-                        }
-
-                        if (!string.IsNullOrWhiteSpace(displayName))
-                        {
-                            existing.DisplayName = displayName;
+                            // Intentionally not releasing sessionControl here because
+                            // the session's audio interfaces are still being used after enumeration.
                         }
                     }
                 }
                 finally
                 {
-                // Intentionally not releasing sessionControl here because
-                // the session's audio interfaces are still being used after enumeration.
+                    if (sessionEnumerator is not null) Marshal.ReleaseComObject(sessionEnumerator);
+                    if (manager is not null) Marshal.ReleaseComObject(manager);
+                    if (managerObj is not null && Marshal.IsComObject(managerObj)) Marshal.ReleaseComObject(managerObj);
+                    if (device is not null) Marshal.ReleaseComObject(device);
                 }
             }
         }
         finally
         {
-            if (sessionEnumerator is not null) Marshal.ReleaseComObject(sessionEnumerator);
-            if (manager is not null) Marshal.ReleaseComObject(manager);
-            if (managerObj is not null && Marshal.IsComObject(managerObj)) Marshal.ReleaseComObject(managerObj);
-            if (device is not null) Marshal.ReleaseComObject(device);
+            if (deviceCollection is not null) Marshal.ReleaseComObject(deviceCollection);
             if (enumerator is not null) Marshal.ReleaseComObject(enumerator);
         }
 
